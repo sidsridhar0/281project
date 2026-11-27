@@ -42,14 +42,15 @@ Run the notebooks in `scripts/` in number order. All of them find the repo root 
 | `0-Cierra_EDA.ipynb` | Image sizes, channels, class balance (optional) |
 | `0-Cierra_Duplicate_Check.ipynb` | Finds works scanned more than once, from the MARC metadata (optional) |
 | `1-preprocessing.ipynb` | De-duplicates, splits (using the frozen split in `splits/`), pads/resizes/denoises -> `data/processed/` and `manifest.csv` |
-| `2-augment.ipynb` | Grows train to about 5,000 rows with synthetic copies, equal per class |
+| `2-augment.ipynb` | Oversamples the minority classes in train, to 3,070 rows (the main training set) |
 | `feature_checkpoint.ipynb` | Proof-of-concept features on three sample maps (see [Features](#features)) |
 | `3-simple_model.ipynb` | Baselines (majority class, random guessing), then logistic regression on brightness/ink/color features |
 | `4-pretrained_feature.ipynb` | ResNet-50 (ImageNet) embeddings + logistic regression |
 | `5-DINOv2.ipynb` | DINOv2 embeddings + logistic regression, compared with ResNet-50 |
 | `6-DINOv3.ipynb` | DINOv3 embeddings + logistic regression, compared with DINOv2 and ResNet-50 |
+| `7-ablation_augment5000.ipynb` | Ablation: the same four features trained on a 5,001-row train set (more augmentation) vs. the main 3,070 rows |
 
-Re-running `1-preprocessing.ipynb` deletes and rebuilds `data/processed/`, including the augmentation, so run `2-augment.ipynb` again afterwards. Preprocessing takes a few minutes, mostly in the denoising step. Notebooks 4-6 save embeddings in `data/features/` and reuse them only while the manifest and the images they were made from are unchanged; after re-running 1 or 2 they recompute on their own.
+Re-running `1-preprocessing.ipynb` deletes and rebuilds `data/processed/`, including the augmentation, so run `2-augment.ipynb` again afterwards. Preprocessing takes a few minutes, mostly in the denoising step. Notebooks 4-6 save embeddings in `data/features/` and reuse them only while the manifest and the images they were made from are unchanged; after re-running 1 or 2 they recompute on their own. The results files in `data/results/` record which split and which run of `2-augment` they come from, and later notebooks only use results that match their own.
 
 ### The same split on every machine
 
@@ -95,10 +96,9 @@ With a frozen split, only the resize, pad and denoise settings change the output
 
 ### 2-augment.ipynb
 
-- **How many copies:** `TARGET_TRAIN_TOTAL = 5000` (Vasha's suggestion), split equally: every class ends with exactly `ceil(5000 / 3)` = 1,667 train rows, counting kept scans, rescans and synthetic copies. Copies go first to the maps with the fewest samples, so they're spread evenly over a class's maps. `MAX_COPIES_PER_MAP = 20` is only a safety cap: if a class can't reach the target under it, the notebook stops and says what to raise, rather than leaving the classes unequal.
-- **All three classes get copies:** Large gets copies for about two thirds of its maps. (`MIN_AUG_FRACTION` still guarantees at least 25%, in case the target is ever set low.)
-- **Transforms:** all keep the map's apparent scale. Flips, a tilt of up to 5 deg (like a crooked scan; exposed corners get the page's paper color), zoom of up to 7%, shift of up to 4%, contrast, brightness, gamma (darker or lighter ink), and paper warmth (yellowed vs. white paper). No crops or big zooms, since how zoomed-in a map looks is what we're classifying.
-- **Equal counts make `class_weight="balanced"` a no-op:** it gives every row weight 1, so in notebooks 3-6 it scores exactly like no weighting.
+- **How many copies:** tops each class up toward the size of the largest one, counting rescans and the largest class's own minimum copies. Copies go first to the maps with the fewest samples, and synthetic copies never take a map past 5 samples. A map with more rescans than that keeps them but gets no synthetic copies.
+- **Large gets copies too:** every class, Large included, gets copies for at least 25% of its maps. Otherwise augmentation artifacts would only appear in Small and Medium and become a shortcut for predicting them.
+- **Transforms:** all scale-preserving. Flips, a tilt of up to 2 deg (more would push floor-plan walls out of the 0/90 deg HOG bins that identify Small), zoom of up to 7%, shift of up to 4%, contrast and brightness. No big zooms, since how zoomed-in a map looks is what we're classifying.
 - **Safe to re-run:** the previous augmentation is replaced, never added to. The split never changes here; the notebook checks the split fingerprint before and after.
 
 With the frozen split (the numbers above), the train set is:
@@ -107,12 +107,12 @@ With the frozen split (the numbers above), the train set is:
 |---|---|---|---|---|
 | original (kept scans) | 118 | 248 | 992 | 1,358 |
 | rescan | 24 | 138 | 0 | 162 |
-| augmented | 1,525 | 1,281 | 675 | 3,481 |
-| **total** | **1,667** | **1,667** | **1,667** | **5,001** |
+| augmented | 448 | 854 | 248 | 1,550 |
+| **total** | **590** | **1,240** | **1,240** | **3,070** |
 
-Small gets the most copies per map: about 14 samples for each of its 118 maps (at most 15), against about 7 for Medium and 1-2 for Large. Copies add variety, not new floor plans, so Small's effective sample size is still 118 maps.
+Medium and Large finish even. Small stops at 590: it has only 118 train maps, each capped at 5 samples, and no Small map had more than 4 extra scans. Use `class_weight="balanced"` in the classifiers to cover the rest.
 
-**Did it help?** Not so far. Compared with the 11/4 run on the same split (590 / 1,240 / 1,240 rows, tilts up to 2 deg), neither the simple features nor ResNet-50 scored better on val or test (ResNet-50 test macro-F1: 0.481 then, 0.461 now). The models' over-prediction moved from Medium to Small, and ResNet-50's two-step errors (Small called Large or the reverse) went from 20 to 44. See section 16 of `4-pretrained_feature`.
+**The 5,001-row ablation.** On 11/12 we tried growing train to 5,001 rows, equal per class (Vasha's suggestion): 1,667 rows per class, about 14 samples per Small map, tilts up to 5 deg, plus gamma and paper warmth. It didn't score better in notebooks 3 or 4 (ResNet-50 test macro-F1: 0.481 with 3,070 rows, 0.461 with 5,001), and it moved the models' over-prediction from Medium to Small. So 3,070 rows stay the main training set, and `7-ablation_augment5000.ipynb` reports the larger set as an ablation: it builds its own copies in `data/processed/ablation/` (never touching `manifest.csv` or `train_aug/`), re-tunes every feature on both train sets with the same code, and compares them with paired tests on the same test maps. The notebooks as they were run on 5,001 rows (outputs included) are at commit `82e58be`.
 
 ### Features
 
@@ -148,7 +148,10 @@ data/processed/                                        written by 1-preprocessin
   split_summary.csv         maps per split x class
   preprocess_config.json    preprocessing settings, target size and split fingerprint
   augment_config.json       augmentation settings
+  ablation/aug5000/         written by 7-ablation_augment5000: its own train_aug/ copies, manifest.csv and config
 
+data/features/              embeddings saved by notebooks 4-6 (and the ablation's extra copies, in ablation/)
+data/results/               each notebook's chosen setting, scores and test predictions
 data/samples/               three sample maps for feature_checkpoint.ipynb (not in git)
 ```
 
@@ -196,15 +199,15 @@ Asks whether features that say nothing about what is drawn (brightness, amount o
 **Part 1 - baselines (no features).** Both learn only the class mix, from one row per train map, since the full train split is rebalanced. They have nothing to tune, so they are scored on val and test directly.
 - **Majority class:** always predicts Large. About 73% accuracy but only about 0.28 macro-F1, since Small and Medium score 0.
 - **Random guessing** in proportion to the real class mix, averaged over 1,000 random runs: about 0.33 macro-F1, with 95% of runs between about 0.28 and 0.39 on test. This is the bar a model has to clear.
-- Don't fit `DummyClassifier(strategy="most_frequent")` on all train rows: augmentation ties all three classes (1,667 rows each), the tie goes to the first class, and it would predict Small.
+- Don't fit `DummyClassifier(strategy="most_frequent")` on all train rows: augmentation ties Medium with Large (1,240 rows each), the tie goes to the first class, and it predicts Medium.
 
 **Part 2 - logistic regression (no hidden layers) on simple features**, no edges or texture.
 - **Features tried:** `pixels_32` (32 x 48 thumbnail), `hist_norm` (brightness histogram after contrast-stretching), `ink` (Otsu ink fraction, overall + 6 x 4 grid), `color` (saturation beyond the paper's tint), and `combo` (hist_norm + ink + color, 76 numbers).
-- **Tuning:** feature, class weighting (none or `balanced`, now identical because train is balanced) and C, all chosen on the validation set; test used once at the end. Picking the best of 130 settings on one val set can be optimistic.
-- **Results (11/12 run):** `ink` (25 numbers), no class weighting, C = 2.2e-3. Val macro-F1 0.350, test macro-F1 0.383 (bootstrap 95% CI 0.32 - 0.44), test accuracy 43%. That is at the top edge of the random-guessing range: about 5% of random runs score that high, so it is a weak signal at best.
-- **Per class (test F1, model vs. random guessing):** Medium 0.43 vs 0.18, likely because city maps carry the most ink. Small 0.19 vs 0.08. Large 0.54 vs 0.73, far worse: trained on equal class counts, the model calls 81 of the 212 Large test maps Small (it predicts Small 105 times for 25 Small maps). Floor plans differ in structure (straight walls, right angles), which these features can't see; structure-based and pretrained features are what should separate them.
-- **Compared with the 11/4 run** (same split, train rebalanced only to 590 / 1,240 / 1,240): `combo` scored 0.385 on test with 61% accuracy but almost never predicted Small (F1 0.05). The larger, equal augmentation left macro-F1 where it was and moved the errors from Small-called-Large to Large-called-Small.
-- **Cost:** about 22 ms per image for `ink`, almost all of it computing the feature; fitting takes under 0.1 s.
+- **Tuning:** feature, class weighting (none or `balanced`) and C, all chosen on the validation set; test used once at the end. Picking the best of 130 settings on one val set can be optimistic.
+- **Results (11/4 run):** `combo`, no class weighting, C = 0.22. Balanced weighting lost for every feature (best: 0.31 on val). Val macro-F1 0.376, test macro-F1 0.385 (bootstrap 95% CI 0.33 - 0.44), test accuracy 61%. That is at the top edge of the random-guessing range: only about 4% of random runs score that high, so it is a weak signal at best.
+- **Per class (test F1, model vs. random guessing):** Medium 0.36 vs 0.18 - nearly all of the edge, likely because city maps carry the most ink. Large 0.74 vs 0.73, no better than guessing. Small 0.05 vs 0.08, worse (1 of 25 correct): floor plans differ in structure (straight walls, right angles), which these features can't see. Structure-based features (HOG, LBP, lines) are what should separate them.
+- **With 5,001 training rows (ablation, 11/12 run):** `ink` was chosen and scored 0.383 on test, the same macro-F1, but the model over-predicted Small instead (105 Small predictions for 25 Small maps, accuracy 43%).
+- **Cost:** about 27 ms per image, almost all of it computing features; fitting takes under 0.1 s.
 
 Takes several minutes to run, mostly computing features and the 130-fit search.
 
@@ -221,10 +224,11 @@ Takes several minutes to run, mostly computing features and the 130-fit search.
 - `scripts/0-Cierra_EDA.ipynb` - image sizes, channels, class balance
 - `scripts/0-Cierra_Duplicate_Check.ipynb` - finds works scanned multiple times, using the MARC metadata
 - `scripts/1-preprocessing.ipynb` - de-duplication, grouped split, resizing -> `data/processed/`
-- `scripts/2-augment.ipynb` - augmentation of the train split to about 5,000 rows, equal per class
+- `scripts/2-augment.ipynb` - minority-class augmentation of the train split (3,070 rows)
 - `splits/` - the frozen train/val/test split (committed, so every machine uses the same one)
 - `scripts/feature_checkpoint.ipynb` - proof-of-concept HOG, LBP, and line/corner features
 - `scripts/feature_checkpoint.pptx` - feature checkpoint slides
 - `scripts/3-simple_model.ipynb` - baselines (majority class, random guessing) and simple-feature logistic regression
 - `scripts/4-pretrained_feature.ipynb` - ResNet-50 embeddings + logistic regression
 - `scripts/5-DINOv2.ipynb`, `scripts/6-DINOv3.ipynb` - DINOv2 / DINOv3 embeddings + logistic regression
+- `scripts/7-ablation_augment5000.ipynb` - ablation: 5,001 vs. 3,070 training rows, for all four features
