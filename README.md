@@ -114,6 +114,8 @@ Medium and Large finish even. Small stops at 590: it has only 118 train maps, ea
 
 **The 5,001-row ablation.** On 11/12 we tried growing train to 5,001 rows, equal per class (Vasha's suggestion): 1,667 rows per class, about 14 samples per Small map, tilts up to 5 deg, plus gamma and paper warmth. It didn't score better in notebooks 3 or 4 (ResNet-50 test macro-F1: 0.481 with 3,070 rows, 0.461 with 5,001), and it moved the models' over-prediction from Medium to Small. So 3,070 rows stay the main training set, and `7-ablation_augment5000.ipynb` reports the larger set as an ablation: it builds its own copies in `data/processed/ablation/` (never touching `manifest.csv` or `train_aug/`), re-tunes every feature on both train sets with the same code, and compares them with paired tests on the same test maps. The notebooks as they were run on 5,001 rows (outputs included) are at commit `82e58be`.
 
+**Ablation result (11/27 run, simple features, ResNet-50, DINOv2):** no feature improved reliably - no paired 95% interval for test macro-F1 excludes 0 (simple -0.002, ResNet-50 -0.019, DINOv2 +0.050, interval -0.004 to +0.111). Every model predicted Small far more often (for 25 Small test maps: 12 -> 105, 18 -> 42, 26 -> 46), and two-step errors rose (29 -> 91, 20 -> 44, 22 -> 35). DINOv2's test gain comes with a lower val score at every PCA size, and settings are chosen on val, so it doesn't change the main train set. DINOv3 joins the comparison once `6-DINOv3` has been run on 3,070 rows.
+
 ### Features
 
 `feature_checkpoint.ipynb` is a proof of concept on three sample maps:
@@ -207,9 +209,26 @@ Asks whether features that say nothing about what is drawn (brightness, amount o
 - **Results (11/4 run):** `combo`, no class weighting, C = 0.22. Balanced weighting lost for every feature (best: 0.31 on val). Val macro-F1 0.376, test macro-F1 0.385 (bootstrap 95% CI 0.33 - 0.44), test accuracy 61%. That is at the top edge of the random-guessing range: only about 4% of random runs score that high, so it is a weak signal at best.
 - **Per class (test F1, model vs. random guessing):** Medium 0.36 vs 0.18 - nearly all of the edge, likely because city maps carry the most ink. Large 0.74 vs 0.73, no better than guessing. Small 0.05 vs 0.08, worse (1 of 25 correct): floor plans differ in structure (straight walls, right angles), which these features can't see. Structure-based features (HOG, LBP, lines) are what should separate them.
 - **With 5,001 training rows (ablation, 11/12 run):** `ink` was chosen and scored 0.383 on test, the same macro-F1, but the model over-predicted Small instead (105 Small predictions for 25 Small maps, accuracy 43%).
-- **Cost:** about 27 ms per image, almost all of it computing features; fitting takes under 0.1 s.
+- **Cost:** about 30 ms per image, almost all of it computing features; fitting takes under 0.1 s.
 
 Takes several minutes to run, mostly computing features and the 130-fit search.
+
+### Results so far (3,070-row train set, frozen split)
+
+Logistic regression on each feature, tuned on val (one-SE rule for the networks), test scored once. Test has 290 maps (25 Small, 53 Medium, 212 Large).
+
+| Feature (notebook) | Chosen setting | Val macro-F1 | Test macro-F1 (95% CI) | Test macro MAE | CPU ms / image |
+|---|---|---|---|---|---|
+| Random guessing | - | 0.332 | 0.332 (0.28 - 0.39) | 0.94 | - |
+| Simple features (3) | `combo`, C = 0.22 | 0.376 | 0.385 (0.33 - 0.44) | 0.88 | 30 |
+| ResNet-50 (4) | PCA 64, C = 1e-4 | 0.473 | 0.481 (0.41 - 0.56) | 0.65 | 149 |
+| DINOv2 ViT-B/14 (5) | PCA 16, C = 2.2e-5 | 0.571 | 0.504 (0.43 - 0.58) | 0.58 | 686 |
+| DINOv3 ViT-B/16 (6) | not run on 3,070 rows yet | | | | |
+
+- **Paired tests on the same test maps:** ResNet-50 and DINOv2 both beat the simple features (intervals exclude 0). DINOv2 vs ResNet-50 is +0.024 macro-F1 (95% -0.037 to +0.088): not reliable on test, though DINOv2 scores higher on val (0.571 against 0.473).
+- **Errors:** both networks over-predict Medium (about 105 predictions for 53 Medium maps, mostly Large maps called Medium), since Medium has as many training rows as Large. Correcting the class mix after training doesn't help (section 13 of notebooks 4 and 5).
+- **Labels:** 40-50% of each network's most confident mistakes look like label errors (country maps labeled Small, city plans labeled Large), and maps with conflicting Gemini labels are right far less often.
+- **Generalizability:** DINOv2's test score is 0.067 below its val score (about two val SEs); ResNet-50's is 0.008 above.
 
 ## Notes
 
